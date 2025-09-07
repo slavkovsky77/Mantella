@@ -37,6 +37,7 @@ class Conversation:
         self.__mic_input: bool = mic_input
         self.__mic_ptt: bool = mic_ptt
         self.__allow_interruption: bool = context_for_conversation.config.allow_interruption # allow mic interruption
+        logging.debug(f'Conversation initialized with allow_interruption={self.__allow_interruption}')
         self.__is_player_interrupting = False
         self.__stt: Transcriber | None = stt
         self.__events_refresh_time: float = context_for_conversation.config.events_refresh_time  # Time in seconds before events are considered stale
@@ -129,6 +130,13 @@ class Conversation:
         
         # restart mic listening as soon as NPC's first sentence is processed
         if self.__mic_input and self.__allow_interruption and not self.__mic_ptt and not self.__stt.is_listening and self.__allow_mic_input and not isinstance(self.__conversation_type, radiant):
+            # Wait for current NPC audio to finish playing to avoid mic picking up speaker audio
+            time_elapsed = time.time() - self.last_sentence_start_time
+            remaining_audio_time = self.last_sentence_audio_length - time_elapsed
+            if remaining_audio_time > 0:
+                logging.debug(f'[Interruption Mode] Waiting {round(remaining_audio_time, 1)} seconds for NPC audio to finish before starting interruption listening')
+                time.sleep(remaining_audio_time)
+            
             mic_prompt = self.__get_mic_prompt()
             self.__stt.start_listening(mic_prompt)
         
@@ -136,6 +144,10 @@ class Conversation:
         next_sentence: Sentence | None = self.retrieve_sentence_from_queue()
         
         if next_sentence and len(next_sentence.text) > 0:
+            # Stop mic if it's listening (player's turn ended, NPC is talking now)
+            if self.__stt and self.__stt.is_listening and not self.__allow_interruption:
+                logging.info(f'[MIC DEBUG] Stopping mic - NPC is speaking now')
+                self.__stt.stop_listening()
             if {'identifier': comm_consts.ACTION_REMOVECHARACTER} in next_sentence.actions:
                 self.__context.remove_character(next_sentence.speaker)
             #if there is a next sentence and it actually has content, return it as something for an NPC to say
@@ -151,6 +163,7 @@ class Conversation:
                 time.sleep(0.01)
             self.last_sentence_audio_length = next_sentence.voice_line_duration + self.__context.config.wait_time_buffer
             self.last_sentence_start_time = time.time()
+            logging.info(f'[MIC DEBUG] Sending sentence to play: duration={round(next_sentence.voice_line_duration, 2)}s, buffer={self.__context.config.wait_time_buffer}s, total={round(self.last_sentence_audio_length, 2)}s')
             return comm_consts.KEY_REPLYTYPE_NPCTALK, next_sentence
         else:
             #Ask the conversation type here, if we should end the conversation
@@ -165,6 +178,18 @@ class Conversation:
                     self.__start_generating_npc_sentences()
                     return comm_consts.KEY_REPLYTYPE_NPCTALK, None
                 else:
+                    # Wait for the last NPC sentence to finish playing before allowing player input
+                    logging.info(f'[MIC DEBUG] continue_conversation returning PLAYERTALK: allow_interruption={self.__allow_interruption}')
+                    if not self.__allow_interruption:
+                        time_elapsed = time.time() - self.last_sentence_start_time
+                        remaining_audio_time = self.last_sentence_audio_length - time_elapsed
+                        logging.info(f'[MIC DEBUG] last_sentence_audio_length={round(self.last_sentence_audio_length, 2)}s, time_elapsed={round(time_elapsed, 2)}s, remaining={round(remaining_audio_time, 2)}s')
+                        if remaining_audio_time > 0:
+                            logging.info(f'[MIC DEBUG] Waiting {round(remaining_audio_time, 1)} seconds for NPC audio to finish before listening for player input')
+                            time.sleep(remaining_audio_time)
+                            logging.info(f'[MIC DEBUG] Starting mic listening NOW')
+                        else:
+                            logging.info(f'[MIC DEBUG] No wait needed, audio already finished')
                     return comm_consts.KEY_REPLYTYPE_PLAYERTALK, None
 
     @utils.time_it
@@ -190,7 +215,19 @@ class Conversation:
             # If the player's input does not already exist, parse mic input if mic is enabled
             if self.__mic_input and len(player_text) == 0:
                 player_text = None
+                logging.info(f'[MIC DEBUG] process_player_input: is_listening={self.__stt.is_listening}, allow_mic_input={self.__allow_mic_input}, allow_interruption={self.__allow_interruption}')
                 if not self.__stt.is_listening and self.__allow_mic_input:
+                    # Wait for NPC's audio to finish playing to avoid mic picking up speaker audio
+                    time_elapsed = time.time() - self.last_sentence_start_time
+                    remaining_audio_time = self.last_sentence_audio_length - time_elapsed
+                    logging.info(f'[MIC DEBUG] last_sentence_audio_length={round(self.last_sentence_audio_length, 2)}s, time_elapsed={round(time_elapsed, 2)}s, remaining={round(remaining_audio_time, 2)}s')
+                    if remaining_audio_time > 0:
+                        logging.info(f'[MIC DEBUG] Waiting {round(remaining_audio_time, 1)} seconds for NPC audio to finish before listening for player input')
+                        time.sleep(remaining_audio_time)
+                    else:
+                        logging.info(f'[MIC DEBUG] No wait needed, audio already finished')
+                    
+                    logging.info(f'[MIC DEBUG] Starting mic listening NOW')
                     self.__stt.start_listening(self.__get_mic_prompt())
                 
                 # Start tracking how long it has taken to receive a player response
@@ -227,9 +264,26 @@ class Conversation:
 
         return player_text, events_need_updating, player_voiceline
 
-    def __get_mic_prompt(self):
-        mic_prompt = f"This is a conversation with {self.__context.get_character_names_as_text(False)} in {self.__context.location}."
-        #logging.log(23, f'Context for mic transcription: {mic_prompt}')
+    def __get_mic_prompt(self) -> str:
+        # Basic context
+        character_names = self.__context.get_character_names_as_text(False)
+        mic_prompt = f"This is a conversation with {character_names} in {self.__context.location}. "
+        
+        # Add last exchange for context (helps with transcription accuracy)
+        # Get last assistant message (NPC's last response)
+        last_assistant = self.__messages.get_last_assistant_message()
+        if last_assistant and last_assistant.get_formatted_content():
+            # Truncate to last ~100 chars to avoid repetition
+            npc_text = last_assistant.get_formatted_content()
+            if len(npc_text) > 100:
+                npc_text = "..." + npc_text[-100:]
+            mic_prompt += f"Previous: {character_names}: {npc_text} "
+        
+        # Get last player message
+        last_user = self.__messages.get_last_user_message()
+        if last_user and last_user.text:
+            mic_prompt += f"Player: {last_user.text} "
+        
         return mic_prompt
     
     @utils.time_it
@@ -291,14 +345,76 @@ class Conversation:
         if self.__is_player_interrupting:
             all_ingame_events.append('Interrupting...')
             self.__is_player_interrupting = False
-        max_events = min(len(all_ingame_events) ,self.__context.config.max_count_events)
-        message.add_event(all_ingame_events[-max_events:])
+        
+        # Filter and merge events before sending to LLM
+        filtered_events = self.__filter_and_merge_events(all_ingame_events)
+        
+        max_events = min(len(filtered_events), self.__context.config.max_count_events)
+        message.add_event(filtered_events[-max_events:])
         self.__context.clear_context_ingame_events()        
 
         if message.count_ingame_events() > 0:            
             logging.log(28, f'In-game events since previous exchange:\n{message.get_ingame_events_text()}')
 
         return message
+    
+    def __filter_and_merge_events(self, events: list[str]) -> list[str]:
+        """Filter out minor events and merge repeated events within time window
+        
+        Args:
+            events: Raw list of in-game events (ordered chronologically)
+            
+        Returns:
+            Filtered and merged list of events
+        """
+        if not events:
+            return []
+        
+        # Keywords for events to filter out (minor/irrelevant events)
+        minor_event_keywords = [
+            'picked up', 'dropped', 'equipped', 'unequipped'
+        ]
+        
+        # Keywords for important items/events to keep even if they match minor keywords
+        important_keywords = [
+            'weapon', 'armor', 'quest', 'key', 'holotape', 'note',
+            'attacking', 'attacked', 'enemy', 'combat', 'died', 'killed',
+            'entered', 'left', 'arrived', 'location'
+        ]
+        
+        # Filter out minor events
+        filtered_events = []
+        for event in events:
+            event_lower = event.lower()
+            is_minor = any(keyword in event_lower for keyword in minor_event_keywords)
+            is_important = any(keyword in event_lower for keyword in important_keywords)
+            
+            if not is_minor or is_important:
+                filtered_events.append(event)
+        
+        # Smart merging: merge consecutive identical events, keep separated ones
+        # Events are chronological, so we process them in order
+        merged_events = []
+        i = 0
+        while i < len(filtered_events):
+            current_event = filtered_events[i]
+            count = 1
+            
+            # Count consecutive identical events (within the time window)
+            j = i + 1
+            while j < len(filtered_events) and filtered_events[j] == current_event:
+                count += 1
+                j += 1
+            
+            # Add event (with count if repeated consecutively)
+            if count > 1:
+                merged_events.append(f"{current_event} (x{count})")
+            else:
+                merged_events.append(current_event)
+            
+            i = j  # Skip to next different event
+        
+        return merged_events
 
     @utils.time_it
     def retrieve_sentence_from_queue(self) -> Sentence | None:

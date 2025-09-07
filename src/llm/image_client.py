@@ -33,15 +33,19 @@ class ImageClient(ClientBase):
 
         self.__vision_prompt: str = config.vision_prompt.format(game=config.game.display_name)
         self.__detail: str = "low" if config.low_resolution_mode else "high"
-        self.__image_manager: ImageManager | None = ImageManager(config.game, 
-                                                config.save_folder, 
-                                                config.save_screenshot, 
-                                                config.image_quality, 
-                                                config.low_resolution_mode, 
-                                                config.resize_method, 
-                                                config.capture_offset,
-                                                config.use_game_screenshots,
-                                                config.game_path)
+        self.__image_manager: ImageManager | None = ImageManager(
+            config.game,
+            config.save_folder,
+            config.save_screenshot,
+            config.image_quality,
+            config.low_resolution_mode,
+            config.resize_method,
+            config.capture_offset,
+            config.use_game_screenshots,
+            config.game_path,
+            enable_mock_images=config.debug_enable_mock_vision,
+            mock_image_directory=config.debug_mock_vision_directory
+        )
     
     @utils.time_it
     def add_image_to_messages(self, openai_messages: list[ChatCompletionMessageParam], vision_hints: str) -> list[ChatCompletionMessageParam]:
@@ -55,10 +59,12 @@ class ImageClient(ClientBase):
         '''
         image = self.__image_manager.get_image()
         if image is None:
+            logging.error("No image found")
             return openai_messages
         
         if not self.__custom_vision_model:
             # Add the image to the last user message or create a new message if needed
+            logging.debug(f"Adding image to messages: {openai_messages}")
             if openai_messages and openai_messages[-1]['role'] == 'user':
                 openai_messages[-1]['content'] = [
                     {"type": "text", "text": openai_messages[-1]['content']},

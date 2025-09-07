@@ -28,6 +28,7 @@ from src.actions.function_manager import FunctionManager
 from src.llm.messages import AssistantMessage
 from src.tts.ttsable import TTSable
 from src.tts.synthesization_options import SynthesizationOptions
+import re
 
 class ChatManager:
     def __init__(self, config: ConfigLoader, tts: TTSable, client: AIClient):
@@ -131,9 +132,11 @@ class ChatManager:
         if self.__config.narration_handling != NarrationHandlingEnum.DEACTIVATE_HANDLING_OF_NARRATIONS:
             parser_chain.append(narration_parser(self.__config.narration_start_indicators, self.__config.narration_end_indicators, 
                                                  self.__config.speech_start_indicators, self.__config.speech_end_indicators))
+        
+        action_parser = actions_parser(actions)
         parser_chain.extend([
             sentence_end_parser(),
-            actions_parser(actions),
+            action_parser,
             sentence_length_parser(self.__config.number_words_tts),
             max_count_sentences_parser(max_response_sentences, not characters.contains_player_character())
         ])
@@ -241,13 +244,28 @@ class ChatManager:
                         first_token = True  # Reset for timing the second call
                         continue  # Loop again
                     
+                    if not raw_response.strip():
+                        retries += 1
+                        utils.play_error_sound()
+                        logging.warning(f"Received empty response from LLM (0 tokens). Retry {retries}/{max_retries}")
+                        if retries >= max_retries:
+                            logging.error(f"Max retries reached ({retries}) for empty responses.")
+                            error_response = "I'm having trouble finding the right words at the moment."
+                            new_sentence = self.generate_sentence(SentenceContent(active_character, error_response, SentenceTypeEnum.SPEECH, True))
+                            blocking_queue.put(new_sentence)
+                            break
+                        logging.log(self.loglevel, 'Retrying connection to API due to empty response...')
+                        time.sleep(2)
+                        continue
+                    
                     break  # Got text response or hit an error, exit loop
+                
+                
                             
                 except Exception as e:
                     retries += 1
                     utils.play_error_sound()
-                    logging.error(f"LLM API Error: {e}")
-                    
+                    logging.error(f"LLM API Error: {e}", exc_info=True)                    
                     error_response = "I can't find the right words at the moment."
                     new_sentence = self.generate_sentence(SentenceContent(active_character, error_response, SentenceTypeEnum.SPEECH, True))
                     blocking_queue.put(new_sentence)

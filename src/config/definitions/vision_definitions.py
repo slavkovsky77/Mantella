@@ -1,9 +1,9 @@
 import os
 from src.config.types.config_value import ConfigValue, ConfigValueTag
-from src.config.types.config_value_bool import ConfigValueBool
 from src.config.types.config_value_int import ConfigValueInt
 from src.config.types.config_value_selection import ConfigValueSelection
 from src.config.types.config_value_string import ConfigValueString
+from src.config.types.config_value_bool import ConfigValueBool
 
 class VisionDefinitions:
     @staticmethod
@@ -82,6 +82,17 @@ class VisionDefinitions:
                         A list of the most common parameters can be found here: https://openrouter.ai/docs/parameters.
                         Note that available parameters can vary per LLM provider."""
         return ConfigValueString("vision_llm_params", "Custom Vision Model Parameters", description, value, tags=[ConfigValueTag.advanced])
+
+    @staticmethod
+    def get_debug_enable_mock_vision_config_value() -> ConfigValue:
+        description = "Enable to send a predefined mock image to the LLM when the game window cannot be captured."
+        return ConfigValueBool("debug_enable_mock_vision", "Enable Mock Vision (Debug)", description, False, tags=[ConfigValueTag.debug])
+
+    #TODO:: weird
+    @staticmethod
+    def get_debug_mock_vision_directory_config_value() -> ConfigValue:
+        description = "Optional folder path containing mock images for debug vision capture. Leave blank to use the default 'test_images' directory."
+        return ConfigValueString("debug_mock_vision_directory", "Mock Vision Image Directory", description, "", tags=[ConfigValueTag.debug])
     
     @staticmethod
     def get_use_game_screenshots_config_value() -> ConfigValue:

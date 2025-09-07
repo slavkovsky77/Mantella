@@ -226,6 +226,9 @@ class ClientBase(AIClient):
                 
                 # Dict to track partial tool calls by index
                 accumulated_tool_calls = {}
+                logging.info(f"Request sent to LLM API - Model: {self.model_name}")
+                chunk_count = 0
+                content_chunk_count = 0
                 
                 async for chunk in await async_client.chat.completions.create(
                     model=self.model_name, 
@@ -233,12 +236,14 @@ class ClientBase(AIClient):
                     stream=True,
                     **request_params,
                 ):
+                    chunk_count += 1
                     try:
                         if chunk and chunk.choices and chunk.choices[0].delta:
                             delta = chunk.choices[0].delta
                             
                             # Handle regular content
                             if delta.content:
+                                content_chunk_count += 1
                                 yield ("content", delta.content)
                             
                             # Accumulate tool calls by index
@@ -271,6 +276,8 @@ class ClientBase(AIClient):
                 if accumulated_tool_calls:
                     tool_calls_list = [accumulated_tool_calls[i] for i in sorted(accumulated_tool_calls.keys())]
                     yield ("tool_calls", tool_calls_list)
+                            
+                logging.info(f"LLM API stream complete: {chunk_count} chunks received, {content_chunk_count} contained content")
             except Exception as e:
                 utils.play_error_sound()
                 if isinstance(e, APIConnectionError):

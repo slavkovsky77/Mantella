@@ -299,6 +299,8 @@ LLM parameter list must follow the Python dictionary format: https://www.w3schoo
             self.memory_prompt = self.__definitions.get_string_value("memory_prompt")
             self.resummarize_prompt = self.__definitions.get_string_value("resummarize_prompt")
             self.vision_prompt = self.__definitions.get_string_value("vision_prompt")
+            self.debug_enable_mock_vision = self.__definitions.get_bool_value("debug_enable_mock_vision")
+            self.debug_mock_vision_directory = self.__definitions.get_string_value("debug_mock_vision_directory")
             self.function_llm_prompt = self.__definitions.get_string_value("function_llm_prompt")
 
             # Vision

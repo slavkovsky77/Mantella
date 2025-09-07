@@ -133,7 +133,6 @@ class FunctionManager:
             except Exception as e:
                 logging.warning(f"Failed to load action file {file_path}: {e}")
 
-        # TODO: Load new functions folder
         # Load functions folder
         # functions_dir = actions_dir / "functions"
         # if functions_dir.exists():
@@ -240,6 +239,12 @@ class FunctionManager:
                 FunctionManager._add_npc_context_to_parameters(tool['function']['parameters'], context)
 
             tools.append(tool)
+
+        if tools:
+            tool_names = [t['function']['name'] for t in tools]
+            logging.log(23, f"Generated {len(tools)} tools for current context: {', '.join(tool_names)}")
+        else:
+            logging.debug("No tools available for current context")
 
         return tools
 
