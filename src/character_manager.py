@@ -4,10 +4,11 @@ from src.games.equipment import Equipment
 class Character:
     """Representation of a character in the game
     """
-    def __init__(self, base_id: str, ref_id: str,  name: str, gender: int, race: str, is_player_character: bool, bio: str, is_in_combat: bool, is_enemy: bool, relationship_rank: int, is_generic_npc: bool, ingame_voice_model:str, tts_voice_model: str, csv_in_game_voice_model: str, advanced_voice_model: str, voice_accent: str, voice_language: str, equipment:Equipment, custom_character_values: dict[str, Any]):
+    def __init__(self, base_id: str, ref_id: str,  name: str, gender: int, race: str, is_player_character: bool, bio: str, is_in_combat: bool, is_enemy: bool, relationship_rank: int, is_generic_npc: bool, ingame_voice_model:str, tts_voice_model: str, csv_in_game_voice_model: str, advanced_voice_model: str, voice_accent: str, voice_language: str, equipment:Equipment, custom_character_values: dict[str, Any], prompt_name: str = None):
         self.__base_id: str = base_id
         self.__ref_id: str = ref_id
         self.__name: str = name
+        self.__prompt_name: str = prompt_name if prompt_name else name  # Name used in LLM prompt, defaults to actual name
         self.__gender: int = gender
         self.__race: str = race
         self.__is_player_character: bool = is_player_character
@@ -48,6 +49,15 @@ class Character:
     @name.setter
     def name(self, value: str):
         self.__name = value
+
+    @property
+    def prompt_name(self) -> str:
+        """Name used in LLM prompts (can be overridden while keeping original name for matching)"""
+        return self.__prompt_name
+    
+    @prompt_name.setter
+    def prompt_name(self, value: str):
+        self.__prompt_name = value
 
     @property
     def gender(self) -> int:

@@ -4,6 +4,7 @@ import logging
 import time
 import unicodedata
 from openai import APIConnectionError
+from src.llm.client_base import ClientBase
 from src.llm.output.sentence_accumulator import sentence_accumulator
 from src.config.definitions.llm_definitions import NarrationHandlingEnum
 from src.llm.output.max_count_sentences_parser import max_count_sentences_parser
@@ -80,7 +81,7 @@ class ChatManager:
             except Exception as e:
                 utils.play_error_sound()
                 error_text = f"Text-to-Speech Error: {e}"
-                logging.log(29, error_text)
+                logging.warning(error_text, exc_info=True)
                 return Sentence(SentenceContent(character_to_talk, text, content.sentence_type, True), "", 0, error_text)
             self.__is_first_sentence = False
             return Sentence(SentenceContent(character_to_talk, text, content.sentence_type, content.is_system_generated_sentence, content.actions), audio_file, utils.get_audio_duration(audio_file))
@@ -248,6 +249,12 @@ class ChatManager:
                         retries += 1
                         utils.play_error_sound()
                         logging.warning(f"Received empty response from LLM (0 tokens). Retry {retries}/{max_retries}")
+                        try:
+                            logging.warning(f"[EMPTY RESPONSE DEBUG] has_text_response={has_text_response}, collected_tool_calls={len(collected_tool_calls)}, raw_response='{raw_response}'")
+                            logging.warning(f"[EMPTY RESPONSE DEBUG] Character: {active_character.name}, tools_enabled={current_tools is not None}")
+                            logging.warning(f"[EMPTY RESPONSE DEBUG] Message thread length: {len(messages)}")
+                        except Exception as debug_error:
+                            logging.error(f"[EMPTY RESPONSE DEBUG] Error logging debug info: {debug_error}")
                         if retries >= max_retries:
                             logging.error(f"Max retries reached ({retries}) for empty responses.")
                             error_response = "I'm having trouble finding the right words at the moment."
@@ -302,6 +309,11 @@ class ChatManager:
                     new_sentence = self.generate_sentence(pending_sentence)
                     blocking_queue.put(new_sentence)
             logging.log(23, f"Full raw response ({self.__client.get_count_tokens(raw_response)} tokens): {raw_response.strip()}")
+            # Log response to debug file
+            ClientBase._write_debug(f"--- LLM RESPONSE ({self.__client.get_count_tokens(raw_response)} tokens) ---")
+            ClientBase._write_debug(raw_response.strip())
+            ClientBase._write_debug("")
+
             blocking_queue.is_more_to_come = False
             # This sentence is required to make sure there is one in case the game is already waiting for it
             # before the ChatManager realises there is not another message coming from the LLM

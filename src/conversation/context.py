@@ -339,7 +339,7 @@ class Context:
         relationships = []
         for npc in self.get_characters_excluding_player().get_all_characters():
             trust = self.__get_trust(npc)
-            relationships.append(f"{trust} to {npc.name}")
+            relationships.append(f"{trust} to {npc.prompt_name}")
         
         return Context.format_listing(relationships)
        
@@ -370,11 +370,12 @@ class Context:
             str: the bios concatenated together into a single string
         """
         bio_descriptions = []
-        for character in self.get_characters_excluding_player().get_all_characters():
-            if len(self.__npcs_in_conversation) == 1:
+        npcs_only = self.get_characters_excluding_player()
+        for character in npcs_only.get_all_characters():
+            if len(npcs_only) == 1:
                 bio_descriptions.append(character.bio)
             else:
-                bio_descriptions.append(f"{character.name}: {character.bio}")
+                bio_descriptions.append(f"{character.prompt_name}: {character.bio}")
         return "\n".join(bio_descriptions)
     
     @utils.time_it
@@ -426,7 +427,7 @@ class Context:
             if game_sent_description and game_sent_description != "":
                 player_description = game_sent_description
         if self.npcs_in_conversation.last_added_character:
-            name: str = self.npcs_in_conversation.last_added_character.name
+            name: str = self.npcs_in_conversation.last_added_character.prompt_name
         else:
             name = self.get_character_names_as_text(False)
         names = self.get_character_names_as_text(False)

@@ -21,6 +21,7 @@ from src.http.communication_constants import communication_constants as comm_con
 from src.stt import Transcriber
 import src.utils as utils
 from src.actions.function_manager import FunctionManager
+from src.llm.client_base import ClientBase
 
 class conversation_continue_type(Enum):
     NPC_TALK = 1
@@ -30,6 +31,9 @@ class conversation_continue_type(Enum):
 class Conversation:
     TOKEN_LIMIT_PERCENT: float = 0.9
     TOKEN_LIMIT_RELOAD_MESSAGES: float = 0.1
+    # Whisper prompt limits (total ~224 tokens max)
+    WHISPER_PROMPT_MAX_CHARS: int = 850
+    DYNAMIC_VOCAB_MAX_TERMS: int = 40
     """Controls the flow of a conversation."""
     def __init__(self, context_for_conversation: Context, output_manager: ChatManager, rememberer: Remembering, llm_client: AIClient, stt: Transcriber | None, mic_input: bool, mic_ptt: bool) -> None:
         
@@ -49,7 +53,7 @@ class Conversation:
         self.__messages: message_thread = message_thread(self.__context.config, None)
         self.__output_manager: ChatManager = output_manager
         self.__rememberer: Remembering = rememberer
-        self.__llm_client = llm_client
+        self.__llm_client: AIClient = llm_client
         self.__has_already_ended: bool = False
         self.__allow_mic_input: bool = True # this flag ensures mic input is disabled on conversation end
         self.__sentences: SentenceQueue = SentenceQueue()
@@ -59,6 +63,7 @@ class Conversation:
         self.last_sentence_audio_length = 0
         self.last_sentence_start_time = time.time()
         self.__end_conversation_keywords = utils.parse_keywords(context_for_conversation.config.end_conversation_keyword)
+        self.__dynamic_vocab: str = ""  # LLM-generated vocabulary for Whisper
 
     @property
     def has_already_ended(self) -> bool:
@@ -92,6 +97,21 @@ class Conversation:
             all_characters = self.__context.npcs_in_conversation.get_all_characters()
             all_characters.extend(characters_removed_by_update)
             self.__save_conversations_for_characters(all_characters, is_reload=True)
+        
+        # Set LLM debug log path to the character's conversation folder
+        self.__update_llm_debug_path()
+    
+    def __update_llm_debug_path(self):
+        """Update LLM debug log path to current character's conversation folder."""
+        npc = self.__context.npcs_in_conversation.last_added_character
+        if npc and not npc.is_player_character:
+            from src.conversation.conversation_log import conversation_log
+            from pathlib import Path
+            base_name = utils.remove_trailing_number(npc.name)
+            folder_name = f'{base_name} - {npc.ref_id}'
+            folder_path = Path(conversation_log.game_path) / self.__context.world_id / folder_name
+            folder_path.mkdir(parents=True, exist_ok=True)
+            ClientBase.set_llm_debug_path(str(folder_path), npc.name)
 
     @utils.time_it
     def start_conversation(self) -> tuple[str, Sentence | None]:
@@ -178,6 +198,10 @@ class Conversation:
                     self.__start_generating_npc_sentences()
                     return comm_consts.KEY_REPLYTYPE_NPCTALK, None
                 else:
+                    # NPC response complete - update vocab for next player input (non-blocking)
+                    # DISABLED: Was causing potential VRAM contention issues
+                    # self.update_dynamic_vocab()
+                    
                     # Wait for the last NPC sentence to finish playing before allowing player input
                     logging.info(f'[MIC DEBUG] continue_conversation returning PLAYERTALK: allow_interruption={self.__allow_interruption}')
                     if not self.__allow_interruption:
@@ -216,7 +240,13 @@ class Conversation:
             if self.__mic_input and len(player_text) == 0:
                 player_text = None
                 logging.info(f'[MIC DEBUG] process_player_input: is_listening={self.__stt.is_listening}, allow_mic_input={self.__allow_mic_input}, allow_interruption={self.__allow_interruption}')
-                if not self.__stt.is_listening and self.__allow_mic_input:
+                
+                if not self.__allow_mic_input:
+                    # Mic input is disabled, don't process anything
+                    return '', False, None
+                
+                if not self.__stt.is_listening:
+                    # Start listening for the first time
                     # Wait for NPC's audio to finish playing to avoid mic picking up speaker audio
                     time_elapsed = time.time() - self.last_sentence_start_time
                     remaining_audio_time = self.last_sentence_audio_length - time_elapsed
@@ -230,19 +260,20 @@ class Conversation:
                     logging.info(f'[MIC DEBUG] Starting mic listening NOW')
                     self.__stt.start_listening(self.__get_mic_prompt())
                 
-                # Start tracking how long it has taken to receive a player response
-                input_wait_start_time = time.time()
-                while not player_text:
-                    player_text = self.__stt.get_latest_transcription()
-                if time.time() - input_wait_start_time >= self.__events_refresh_time:
-                    # If too much time has passed, in-game events need to be updated
+                # Wait for transcription with timeout (whether we just started or mic was already listening)
+                logging.info(f'[MIC DEBUG] Waiting for transcription (timeout={self.__events_refresh_time}s)...')
+                player_text = self.__stt.get_latest_transcription(timeout=self.__events_refresh_time)
+                
+                # If timeout occurred (player_text is None), need to update events
+                if player_text is None:
                     events_need_updating = True
-                    logging.debug('Updating game events...')
-                    return player_text, events_need_updating, None
+                    logging.debug('Transcription timeout - updating game events...')
+                    return '', events_need_updating, None
                 
                 # Stop listening once input has been detected to give the NPC a chance to speak
                 # This also needs to apply when interruptions are allowed, 
                 # otherwise the player could constantly speak over the NPC and never hear a response
+                logging.info(f'[MIC DEBUG] Got transcription, stopping mic')
                 self.__stt.stop_listening()
             
             new_message: UserMessage = UserMessage(self.__context.config, player_text, player_character.name, False)
@@ -252,6 +283,17 @@ class Conversation:
             player_voiceline = self.__get_player_voiceline(player_character, player_text)
             text = new_message.text
             logging.log(23, f"Text passed to NPC: {text}")
+            
+            # Log transcript with Whisper info
+            logging.info(f"[LLM DEBUG] Transcript: {player_text}")
+            ClientBase._write_debug("")
+            ClientBase._write_debug("=" * 80)
+            ClientBase._write_debug(f"PLAYER TRANSCRIPT")
+            ClientBase._write_debug("=" * 80)
+            ClientBase._write_debug(f"Text: {player_text}")
+            if self.__stt:
+                ClientBase._write_debug(f"Whisper prompt: {self.__stt.prompt if self.__stt.prompt else 'none'}")
+            ClientBase._write_debug("")
 
         ejected_npc = self.__does_dismiss_npc_from_conversation(text)
         if ejected_npc:
@@ -265,26 +307,96 @@ class Conversation:
         return player_text, events_need_updating, player_voiceline
 
     def __get_mic_prompt(self) -> str:
-        # Basic context
-        character_names = self.__context.get_character_names_as_text(False)
-        mic_prompt = f"This is a conversation with {character_names} in {self.__context.location}. "
+        """Generate a context-aware prompt for Whisper transcription.
         
-        # Add last exchange for context (helps with transcription accuracy)
-        # Get last assistant message (NPC's last response)
-        last_assistant = self.__messages.get_last_assistant_message()
-        if last_assistant and last_assistant.get_formatted_content():
-            # Truncate to last ~100 chars to avoid repetition
-            npc_text = last_assistant.get_formatted_content()
-            if len(npc_text) > 100:
-                npc_text = "..." + npc_text[-100:]
-            mic_prompt += f"Previous: {character_names}: {npc_text} "
+        Whisper works best with a simple vocabulary list under 900 chars (224 tokens).
+        No speaker labels, no quotes, no conversation history - just comma-separated terms.
+        """
+        config = self.__context.config
+        prompt_names = self.__context.npcs_in_conversation.get_all_prompt_names(include_player=False)
+        npc_name = prompt_names[0] if prompt_names else "NPC"
         
-        # Get last player message
-        last_user = self.__messages.get_last_user_message()
-        if last_user and last_user.text:
-            mic_prompt += f"Player: {last_user.text} "
+        # Use dynamic vocab if available (already includes static + conversation terms)
+        # Otherwise fall back to static vocab from config
+        if self.__dynamic_vocab:
+            vocab = self.__dynamic_vocab
+        else:
+            # Static vocab from config (only used before first LLM response)
+            vocab = config.stt_prompt
         
-        return mic_prompt
+        # Build final prompt: NPC name, location, vocabulary
+        prompt = f"{npc_name}, {self.__context.location}. {vocab}"
+        
+        # Ensure under Whisper's limit (~224 tokens)
+        if len(prompt) > self.WHISPER_PROMPT_MAX_CHARS:
+            prompt = prompt[:self.WHISPER_PROMPT_MAX_CHARS].rsplit(",", 1)[0]
+        
+        return prompt
+    
+    def update_dynamic_vocab(self):
+        """Update dynamic vocabulary in background thread.
+        
+        Extracts key terms from conversation context to improve Whisper recognition.
+        Called after full LLM response is complete.
+        """
+        Thread(target=self.__extract_dynamic_vocab, daemon=True).start()
+    
+    def __extract_dynamic_vocab(self):
+        """Use LLM to combine static vocab with conversation-specific terms."""
+        try:
+            # Get recent conversation for context
+            recent_messages = self.__messages.get_last_n_messages(6)
+            conversation_text = ""
+            for msg in recent_messages:
+                if isinstance(msg, SystemMessage):
+                    continue
+                content = msg.get_formatted_content() if isinstance(msg, AssistantMessage) else msg.text
+                if content:
+                    conversation_text += f"{content}\n"
+            
+            if not conversation_text.strip():
+                return
+            
+            # Get static vocab from config
+            static_vocab = self.__context.config.stt_prompt
+            
+            # Add NPC names and location
+            npc_names = self.__context.npcs_in_conversation.get_all_prompt_names(include_player=False)
+            context_terms = ", ".join(npc_names) + ", " + self.__context.location
+            
+            # Build prompt: combine existing vocab with conversation
+            prompt = f"""
+            Combine this vocabulary with terms from the conversation.
+            Keep important existing terms, add new names/locations/items from conversation.
+            Return ONLY comma-separated terms. Max 40 total.
+
+            Current vocab: {context_terms}, {static_vocab}
+
+            Conversation:
+            {conversation_text}
+
+            Combined vocab:"""
+                                    
+            # Log to debug file
+            ClientBase._write_debug("")
+            ClientBase._write_debug("=" * 80)
+            ClientBase._write_debug("DYNAMIC VOCAB EXTRACTION (function_client)")
+            ClientBase._write_debug("=" * 80)
+            ClientBase._write_debug(f"Prompt: {prompt[:500]}...")
+            
+            # Use function_client (smaller/faster model) if available
+            client = self.__llm_client.function_client or self.__llm_client
+            vocab_message = UserMessage(self.__context.config, prompt, "system", True)
+            response = client.request_call(vocab_message)
+            
+            if response:
+                self.__dynamic_vocab = response.strip().replace("\n", ", ")
+                ClientBase._write_debug(f"Response: {self.__dynamic_vocab}")
+                ClientBase._write_debug("")
+                logging.debug(f"LLM vocab: {self.__dynamic_vocab[:100]}...")
+            
+        except Exception as e:
+            logging.warning(f"Failed to generate dynamic vocab: {e}")
     
     @utils.time_it
     def __get_player_voiceline(self, player_character: Character | None, player_text: str) -> Sentence | None:

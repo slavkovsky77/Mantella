@@ -471,28 +471,35 @@ If you would prefer to run speech-to-text locally, please ensure the `Speech-to-
 
 
     @utils.time_it
-    def get_latest_transcription(self) -> str:
-        """Get the latest transcription, blocking until speech ends."""
-        while True:
-            self._transcription_ready.wait()
-            with self._lock:
-                transcription = self._current_transcription
-                self._current_transcription = ''
-                if transcription:
-                    self._transcription_ready.clear()
-                    self._speech_detected = False
-                    logging.log(self.loglevel, f"Player said '{transcription.strip()}'")
-                    return transcription
-                
+    def get_latest_transcription(self, timeout: float = None) -> str | None:
+        """Get the latest transcription, blocking until speech ends or timeout.
+        
+        Args:
+            timeout: Maximum time to wait in seconds. None means wait forever.
+            
+        Returns:
+            Transcribed text, or None if timeout occurred.
+        """
+        # Wait for transcription with optional timeout
+        if not self._transcription_ready.wait(timeout=timeout):
+            # Timeout occurred
+            logging.debug(f'Transcription timeout after {timeout} seconds')
+            return None
+        
+        with self._lock:
+            transcription = self._current_transcription
+            self._current_transcription = ''
+            self._transcription_ready.clear()
+            self._speech_detected = False
+        
+        if transcription:
+            logging.log(self.loglevel, f"Player said '{transcription.strip()}'")
+            return transcription
+        else:
             if self.play_cough_sound:
                 utils.play_no_mic_input_detected_sound()
             logging.warning('Could not detect speech from mic input')
-
-            self._transcription_ready.clear()
-            self._speech_detected = False
-            self._current_transcription = ''
-
-            time.sleep(0.1)
+            return None
 
 
     def stop_listening(self) -> None:

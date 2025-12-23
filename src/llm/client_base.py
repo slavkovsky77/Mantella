@@ -23,6 +23,37 @@ class ClientBase(AIClient):
     tiktoken_cache_dir = "data"
     os.environ["TIKTOKEN_CACHE_DIR"] = tiktoken_cache_dir
 
+    # Simple file-based debug log (no logger)
+    _llm_debug_log_path: str = None
+    
+    @classmethod
+    def set_llm_debug_path(cls, folder_path: str, character_name: str = None):
+        """Set the path for LLM debug logs."""
+        if folder_path:
+            log_dir = Path(folder_path)
+        else:
+            log_dir = Path(utils.resolve_path()) / 'user_folder' / 'data'
+        
+        log_dir.mkdir(parents=True, exist_ok=True)
+        cls._llm_debug_log_path = str(log_dir / 'llm_debug.log')
+        # Clear file on new conversation
+        with open(cls._llm_debug_log_path, 'w', encoding='ascii', errors='replace') as f:
+            f.write(f"=== LLM Debug Log ===\n")
+        logging.info(f"LLM debug log: {cls._llm_debug_log_path}")
+    
+    @classmethod
+    def _write_debug(cls, text: str):
+        """Write text to debug file (plain ASCII) with timestamp."""
+        if not cls._llm_debug_log_path:
+            cls._llm_debug_log_path = str(Path(utils.resolve_path()) / 'user_folder' / 'data' / 'llm_debug.log')
+        try:
+            from datetime import datetime
+            timestamp = datetime.now().strftime('%H:%M:%S')
+            with open(cls._llm_debug_log_path, 'a', encoding='ascii', errors='replace') as f:
+                f.write(f"{timestamp} {text}\n")
+        except:
+            pass
+
     def __init__(self, api_url: str, llm: str, llm_params: dict[str, Any] | None, custom_token_count: int, secret_key_files: list[str]) -> None:
         '''
         Args:
@@ -87,6 +118,11 @@ class ClientBase(AIClient):
     def max_tokens_param(self) -> int:
         """Returns the max_tokens value from request params, or defaults to 250"""
         return self._request_params.get("max_tokens", 250) if self._request_params else 250
+    
+    @property
+    def function_client(self) -> AIClient | None:
+        """Returns the function/tool-calling client if configured, else None."""
+        return self._function_client
 
 
     @utils.time_it
@@ -204,6 +240,41 @@ class ClientBase(AIClient):
                     last_message = messages.get_last_message()
                     if isinstance(last_message, UserMessage):
                         vision_hints = last_message.get_ingame_events_text()
+                
+                # DEBUG: Write to plain text file + console summary
+                logging.info(f"[LLM DEBUG] Sending {len(openai_messages)} messages to LLM (Vision: {'ON' if self._image_client else 'off'})")
+                ClientBase._write_debug("")
+                ClientBase._write_debug("=" * 80)
+                ClientBase._write_debug(f"LLM REQUEST - {len(openai_messages)} messages")
+                ClientBase._write_debug("=" * 80)
+                ClientBase._write_debug(f"Vision: {'ENABLED' if self._image_client else 'disabled'}")
+                if vision_hints:
+                    ClientBase._write_debug(f"Vision hints: {vision_hints}")
+                for i, msg in enumerate(openai_messages):
+                    role = msg.get('role', 'unknown')
+                    content = msg.get('content', '')
+                    ClientBase._write_debug(f"--- Message {i} ({role}) ---")
+                    if isinstance(content, list):
+                        for item in content:
+                            if isinstance(item, dict):
+                                if item.get('type') == 'text':
+                                    text_content = str(item.get('text', ''))
+                                    ClientBase._write_debug(text_content)
+                                    # Console preview (truncated)
+                                    preview = text_content[:150] + '...' if len(text_content) > 150 else text_content
+                                    logging.info(f"[LLM DEBUG] Msg {i} ({role}): {preview}")
+                                elif item.get('type') == 'image_url':
+                                    ClientBase._write_debug("[IMAGE ATTACHED]")
+                            else:
+                                ClientBase._write_debug(str(item))
+                    else:
+                        text_content = str(content)
+                        ClientBase._write_debug(text_content)
+                        # Console preview (truncated)
+                        preview = text_content[:150] + '...' if len(text_content) > 150 else text_content
+                        logging.info(f"[LLM DEBUG] Msg {i} ({role}): {preview}")
+                ClientBase._write_debug("")
+                
                 if self._image_client:
                     openai_messages = self._image_client.add_image_to_messages(openai_messages, vision_hints)
 

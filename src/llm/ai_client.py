@@ -50,6 +50,13 @@ class AIClient(ABC):
         """
         pass
 
+    @property
+    def function_client(self) -> 'AIClient | None':
+        """Returns the function/tool-calling client if configured, else None.
+        Used for lightweight tasks like vocab extraction.
+        """
+        return None
+
     @staticmethod
     @abstractmethod
     def get_model_list(service: str, secret_key_file: str, default_model: str = "google/gemma-3-27b-it:free", is_vision: bool = False, is_tool_calling: bool = False) -> LLMModelList:

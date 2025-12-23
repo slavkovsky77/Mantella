@@ -113,13 +113,13 @@ class XTTS(TTSable):
     def _get_available_models(self):
         # Code to request and return the list of available models
         try:
-            response = requests.get(self.__xtts_get_models_list)
+            response = requests.get(self.__xtts_get_models_list, timeout=10)
             if response.status_code == 200:
                 # Convert each element in the response to lowercase and remove spaces
                 return [model.lower().replace(' ', '') for model in response.json()]
             else:
                 return []
-        except requests.exceptions.ConnectionError as e:
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
             logging.warning(e)
             return []
         
@@ -129,7 +129,7 @@ class XTTS(TTSable):
         # Code to request and return the list of available models
         # Note: XTTS speaker embeddings are language-agnostic, so we can use English speakers for any language
         try:
-            response = requests.get(self.__xtts_get_speakers_list)
+            response = requests.get(self.__xtts_get_speakers_list, timeout=10)
             if response.status_code == 200:
                 all_speakers = response.json()
                 current_language_speakers = all_speakers.get(self._language, {}).get('speakers', [])
@@ -143,7 +143,7 @@ class XTTS(TTSable):
             else:
                 logging.error(f"Failed to get speakers list from XTTS. Status code: {response.status_code}")
                 return {}
-        except requests.exceptions.ConnectionError as e:
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
             logging.error(f"Could not connect to XTTS speakers endpoint: {e}")
             return {}
     
